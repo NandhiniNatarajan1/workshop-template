@@ -7,6 +7,7 @@ is stopped only by code-owner review (a later step), not by this script.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import re
 import sys
@@ -14,7 +15,36 @@ import tomllib
 from pathlib import Path
 
 REQUIRED_TARGETS = ("guard", "fmt-check", "lint", "types", "test")
-REQUIRED_RULES = {"E", "F", "I", "B", "UP", "PGH", "PT", "RUF100"}
+REQUIRED_RULES = {
+    "E",
+    "F",
+    "I",
+    "B",
+    "UP",
+    "PGH",
+    "PT",
+    "RUF100",
+    "E722",
+    "BLE001",
+    "S110",
+    "S112",
+    "B904",
+    "TRY002",
+    "TRY201",
+    "TRY203",
+    "TRY300",
+    "TRY301",
+    "TRY400",
+    "TRY401",
+    "PLW1510",
+    "ERA001",
+    "TID251",
+    "S102",
+    "S307",
+}
+FORBIDDEN_RULES = {"SIM105"}  # SIM105 tells you to use contextlib.suppress
+SWALLOW_RULE_CODES = r"(BLE\d*|TRY\d*|ERA\d*|SIM\d*|S\d+|B904|PLW1510|TID\d*|E722|RUF100)"
+ALLOWLIST = "scripts/fallback_allowlist.txt"
 ALLOWED_TYPING_MODES = {"standard", "strict", "recommended", "all"}
 MIN_TESTS = 1
 
@@ -28,6 +58,12 @@ FORBIDDEN_IN_CODE: dict[str, re.Pattern[str]] = {
     ),
     "a file-level ruff noqa": re.compile(r"#\s*ruff:\s*noqa"),
     "formatter switched off": re.compile(r"#\s*fmt:\s*(off|skip)"),
+    "a file-wide noqa": re.compile(r"#\s*flake8:\s*noqa", re.IGNORECASE),
+    "a security-scanner suppression": re.compile(r"#\s*nosec", re.IGNORECASE),
+    "a ruff range suppression": re.compile(r"#\s*ruff:\s*(ignore|disable|enable)", re.IGNORECASE),
+    "a noqa that silences a no-fallback rule": re.compile(
+        r"#\s*noqa\b:?[^#\n]*\b" + SWALLOW_RULE_CODES + r"\b", re.IGNORECASE
+    ),
 }
 
 
@@ -60,28 +96,58 @@ def check_pyproject(root: Path) -> list[str]:
 
     ruff = tool.get("ruff", {})
     lint = ruff.get("lint", {})
-    missing = REQUIRED_RULES - set(lint.get("select", []))
+    selected = set(lint.get("select", []))
+    missing = REQUIRED_RULES - selected
     if missing:
         problems.append(f"ruff lint is missing rules: {sorted(missing)}")
+    for code in sorted(FORBIDDEN_RULES & selected):
+        problems.append(f"ruff lint must not select {code}")
+    if lint.get("flake8-bandit", {}).get("check-typed-exception") is not True:
+        problems.append("ruff flake8-bandit check-typed-exception must be true")
+    banned = lint.get("flake8-tidy-imports", {}).get("banned-api", {})
+    if "contextlib.suppress" not in banned:
+        problems.append("ruff must ban contextlib.suppress through flake8-tidy-imports banned-api")
+    if "extend" in ruff:
+        problems.append("ruff 'extend' pulls settings from another file")
     for key in ("exclude", "extend-exclude"):
         if key in ruff:
             problems.append(f"ruff '{key}' hides files from the checks")
-    for key in ("ignore", "extend-ignore", "per-file-ignores", "extend-per-file-ignores"):
+    for key in (
+        "ignore",
+        "extend-ignore",
+        "per-file-ignores",
+        "extend-per-file-ignores",
+        "exclude",
+        "external",
+        "fixable",
+        "unfixable",
+    ):
         if key in lint:
-            problems.append(f"ruff lint '{key}' switches rules off")
+            problems.append(f"ruff lint '{key}' switches rules off or hides files")
+    for key in ("include", "force-exclude", "namespace-packages"):
+        if key in ruff:
+            problems.append(f"ruff '{key}' changes which files are checked")
 
     pyright = tool.get("basedpyright", {})
     if pyright.get("typeCheckingMode") not in ALLOWED_TYPING_MODES:
         problems.append("basedpyright typeCheckingMode is too lenient or missing")
-    for key in ("exclude", "ignore"):
+    for key in ("exclude", "ignore", "baselineFile"):
         if key in pyright:
             problems.append(f"basedpyright '{key}' hides files from the checks")
+    if not {"src", "tests"} <= set(pyright.get("include", [])):
+        problems.append("basedpyright include must cover src and tests")
+    for key in sorted(set(pyright) - BASEDPYRIGHT_KEYS):
+        problems.append(f"basedpyright setting {key!r} is not on the allowed list")
+    if "format" in ruff:
+        problems.append("ruff [format] settings could skip files; remove them")
 
     pytest_options = tool.get("pytest", {}).get("ini_options", {})
     if pytest_options.get("xfail_strict") is not True:
         problems.append("pytest xfail_strict must be true")
-    if "--strict-markers" not in str(pytest_options.get("addopts", "")):
-        problems.append("pytest addopts must include --strict-markers")
+    if str(pytest_options.get("addopts", "")).strip() != "--strict-markers":
+        problems.append("pytest addopts must be exactly --strict-markers")
+    for key in sorted(set(pytest_options) - PYTEST_KEYS):
+        problems.append(f"pytest setting {key!r} is not on the allowed list")
     testpaths = pytest_options.get("testpaths", [])
     if not testpaths:
         problems.append("pytest testpaths is empty")
@@ -135,8 +201,223 @@ def check_workflows(root: Path) -> list[str]:
     return problems
 
 
+TOP_LEVEL_SKIP = {".venv", ".git", ".uv-cache", ".ruff_cache", ".pytest_cache"}
+OTHER_CONFIG_FILES = (
+    "pyproject.toml",
+    "ruff.toml",
+    ".ruff.toml",
+    "pyrightconfig.json",
+    "pytest.ini",
+    ".pytest.ini",
+    "tox.ini",
+    "setup.cfg",
+    "pytest.toml",
+)
+PYTEST_KEYS = {"testpaths", "pythonpath", "addopts", "xfail_strict"}
+BASEDPYRIGHT_KEYS = {
+    "include",
+    "extraPaths",
+    "typeCheckingMode",
+    "reportUnnecessaryTypeIgnoreComment",
+}
+
+
+def _files(root: Path, pattern: str) -> list[Path]:
+    found = [p for p in root.rglob(pattern) if p.relative_to(root).parts[0] not in TOP_LEVEL_SKIP]
+    return sorted(found)
+
+
+def _allowlist(root: Path) -> tuple[dict[str, str], list[str]]:
+    """Entries look like `path::function#index | reason`. A missing reason is a problem."""
+    path = root / ALLOWLIST
+    entries: dict[str, str] = {}
+    problems: list[str] = []
+    if path.is_file():
+        for raw in path.read_text().splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            key, _, reason = line.partition("|")
+            if len(reason.strip()) < 10:
+                problems.append(
+                    f"{ALLOWLIST}: entry {key.strip()!r} needs a real reason "
+                    "(10+ characters) after '|'"
+                )
+            else:
+                entries[key.strip()] = reason.strip()
+    return entries, problems
+
+
+def _qualname_for(tree: ast.AST) -> dict[int, str]:
+    names: dict[int, str] = {}
+
+    def visit(node: ast.AST, prefix: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            inner = prefix
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                inner = f"{prefix}.{child.name}" if prefix else child.name
+            names[id(child)] = inner
+            visit(child, inner)
+
+    visit(tree, "")
+    return names
+
+
+def _is_error_exit(call: ast.Call) -> bool:
+    """sys.exit with exactly one literal argument that means failure (non-zero int or a message)."""
+    if ast.unparse(call.func) != "sys.exit" or call.keywords or len(call.args) != 1:
+        return False
+    arg = call.args[0]
+    if not isinstance(arg, ast.Constant) or isinstance(arg.value, bool):
+        return False
+    return (isinstance(arg.value, int) and arg.value != 0) or (
+        isinstance(arg.value, str) and bool(arg.value)
+    )
+
+
+def _leaves_early(statements: list[ast.stmt]) -> bool:
+    """True if a return, break or continue can end the handler before a later raise."""
+    stack: list[ast.AST] = list(statements)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Return | ast.Break | ast.Continue):
+            return True
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef):
+            continue
+        stack.extend(ast.iter_child_nodes(node))
+    return False
+
+
+def _always_raises(statements: list[ast.stmt]) -> bool:
+    """True when the handler cannot return early and its statements end in a raise or error exit."""
+    return not _leaves_early(statements) and _ends_in_raise(statements)
+
+
+def _ends_in_raise(statements: list[ast.stmt]) -> bool:
+    for node in statements:
+        if isinstance(node, ast.Raise):
+            return True
+        if isinstance(node, ast.If) and _ends_in_raise(node.body) and _ends_in_raise(node.orelse):
+            return True
+        if (
+            isinstance(node, ast.Expr)
+            and isinstance(node.value, ast.Call)
+            and _is_error_exit(node.value)
+        ):
+            return True
+    return False
+
+
+def check_fallbacks(root: Path) -> list[str]:
+    """Handlers must always raise or exit with an error. Python outside scripts/ is all checked."""
+    problems: list[str] = []
+    allowed, allow_problems = _allowlist(root)
+    problems += allow_problems
+    used: set[str] = set()
+    for notebook in _files(root, "*.ipynb"):
+        problems.append(
+            f"{notebook.relative_to(root)}: notebooks cannot be checked; do not commit them"
+        )
+    for path in _files(root, "*.py"):
+        relative = path.relative_to(root).as_posix()
+        if relative.startswith("scripts/"):
+            continue
+        try:
+            tree = ast.parse(path.read_text(), filename=relative)
+        except SyntaxError as error:
+            problems.append(f"{relative}: cannot be parsed ({error.msg}), so it cannot be checked")
+            continue
+        where = _qualname_for(tree)
+        handlers = sorted(
+            (n for n in ast.walk(tree) if isinstance(n, ast.ExceptHandler)),
+            key=lambda n: (n.lineno, n.col_offset),
+        )
+        counters: dict[str, int] = {}
+        for node in handlers:
+            scope = where.get(id(node), "")
+            index = counters.get(scope, 0)
+            counters[scope] = index + 1
+            digest = hashlib.sha1(ast.dump(node).encode()).hexdigest()[:8]
+            key = f"{relative}::{scope}#{index}:{digest}"
+            if _always_raises(node.body):
+                continue
+            if key in allowed:
+                used.add(key)
+                continue
+            problems.append(
+                f"{relative}:{node.lineno}: exception handler does not always raise "
+                f"(a silent fallback); allowlist key would be {key}"
+            )
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                problems += _suspicious_call(node, relative)
+    problems += [
+        f"{ALLOWLIST}: stale entry {key!r} matches no handler"
+        for key in sorted(set(allowed) - used)
+    ]
+    for name in OTHER_CONFIG_FILES:
+        for found in _files(root, name):
+            if name != "pyproject.toml" or found.parent != root:
+                problems.append(
+                    f"{found.relative_to(root)} could override the checked configuration"
+                )
+    for conftest in _files(root, "conftest.py"):
+        for node in ast.walk(ast.parse(conftest.read_text())):
+            if isinstance(node, ast.FunctionDef) and node.name.startswith("pytest_"):
+                name = conftest.relative_to(root)
+                problems.append(f"{name}: a pytest hook ({node.name}) could change test results")
+    for folder in _files(root, "node_modules"):
+        problems.append(f"{folder.relative_to(root)}: node_modules hides code from the linters")
+    for folder in _files(root, ".basedpyright"):
+        problems.append(f"{folder.relative_to(root)} hides type errors with a baseline")
+    return problems
+
+
+def _suspicious_call(node: ast.Call, relative: str) -> list[str]:
+    found: list[str] = []
+    func = ast.unparse(node.func)
+    risky = func.startswith("subprocess.") or func.endswith("gather")
+    for keyword in node.keywords:
+        value = keyword.value
+        if keyword.arg is None and risky:
+            found.append(
+                f"{relative}:{node.lineno}: **kwargs hides the check/return_exceptions setting"
+            )
+        if keyword.arg == "check" and not (isinstance(value, ast.Constant) and value.value is True):
+            found.append(f"{relative}:{node.lineno}: check must be the literal True")
+        if keyword.arg == "return_exceptions" and not (
+            isinstance(value, ast.Constant) and value.value is False
+        ):
+            found.append(f"{relative}:{node.lineno}: return_exceptions hides failures")
+        if (
+            keyword.arg == "errors"
+            and isinstance(value, ast.Constant)
+            and value.value in ("ignore", "replace")
+        ):
+            found.append(f"{relative}:{node.lineno}: errors={value.value!r} drops data silently")
+        if keyword.arg == "action" and isinstance(value, ast.Constant) and value.value == "ignore":
+            found.append(f"{relative}:{node.lineno}: ignoring warnings hides problems")
+    if func.endswith(("filterwarnings", "simplefilter")) and node.args:
+        first = ast.unparse(node.args[0])
+        if first in ("'ignore'", '"ignore"'):
+            found.append(f"{relative}:{node.lineno}: ignoring warnings hides problems")
+    if (
+        func.endswith(("decode", "encode"))
+        and len(node.args) >= 2
+        and ast.unparse(node.args[1]) in ("'ignore'", '"ignore"', "'replace'", '"replace"')
+    ):
+        found.append(f"{relative}:{node.lineno}: dropping bad data silently")
+    return found
+
+
 def run(root: Path) -> list[str]:
-    return check_makefile(root) + check_pyproject(root) + check_code(root) + check_workflows(root)
+    return (
+        check_makefile(root)
+        + check_pyproject(root)
+        + check_code(root)
+        + check_workflows(root)
+        + check_fallbacks(root)
+    )
 
 
 def main() -> int:
