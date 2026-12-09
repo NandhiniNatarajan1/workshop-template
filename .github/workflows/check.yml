@@ -22,5 +22,13 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           BASE_REF: ${{ github.base_ref }}
-        run: python scripts/pr_size.py "origin/$BASE_REF"
+        run: |
+          # Run the base branch's copy so a PR cannot edit the cap it is judged by.
+          # Only the very first PR, before the script exists on the base, runs its own copy.
+          if git cat-file -e "origin/$BASE_REF:scripts/pr_size.py" 2>/dev/null; then
+            git show "origin/$BASE_REF:scripts/pr_size.py" > "$RUNNER_TEMP/pr_size.py"
+            python "$RUNNER_TEMP/pr_size.py" "origin/$BASE_REF"
+          else
+            python scripts/pr_size.py "origin/$BASE_REF"
+          fi
       - run: make check

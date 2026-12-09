@@ -126,3 +126,60 @@ def test_an_exemption_that_already_exists_on_the_base_is_honoured(repo: Path) ->
 
 def test_a_missing_base_fails_loudly(repo: Path) -> None:
     assert fails(repo, "no-such-ref") != 0
+
+
+def test_one_big_binary_file_fails(repo: Path) -> None:
+    commit(repo, "blob.bin", b"\x00\x01\x02\x03" * 200_000)
+    assert fails(repo) == 1
+
+
+def test_a_readable_script_with_a_nul_byte_is_still_counted_as_code(repo: Path) -> None:
+    payload = b"#\x00\n" + b"".join(b"x=%d\n" % i for i in range(5000))
+    commit(repo, "payload.py", payload)
+    assert fails(repo) == 1
+
+
+def test_marking_a_file_as_not_diffable_does_not_hide_it(repo: Path) -> None:
+    commit(repo, ".gitattributes", "big.txt -diff\nbig.txt binary\n")
+    commit(repo, "big.txt", lines(3000))
+    assert fails(repo) == 1
+
+
+def test_a_nested_lock_file_is_not_excluded(repo: Path) -> None:
+    commit(repo, "sub/uv.lock", lines(2000))
+    assert fails(repo) == 1
+
+
+@pytest.mark.parametrize("kind", ["directory", "symlink"])
+def test_only_a_real_file_counts_as_an_exemption(repo: Path, kind: str) -> None:
+    git(repo, "switch", "-q", "main")
+    if kind == "directory":
+        commit(repo, ".size-exempt/readme.txt", "x\n", message="fake exempt")
+    else:
+        (repo / ".size-exempt").symlink_to("base.txt")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "fake exempt")
+    git(repo, "switch", "-q", "-c", "big")
+    commit(repo, "a.txt", lines(500))
+    assert fails(repo) == 1
+
+
+def test_a_non_utf8_file_is_counted_not_a_crash(repo: Path) -> None:
+    commit(repo, "latin.py", "caf\xe9 = 1\n".encode("latin-1") * 100)
+    assert passes(repo)
+    commit(repo, "more.py", lines(400))
+    assert fails(repo) == 1
+
+
+def test_file_names_with_tabs_and_quotes_are_counted(repo: Path) -> None:
+    commit(repo, 'we"ird\tname.txt', lines(450))
+    assert fails(repo) == 1
+
+
+def test_merging_the_base_into_the_branch_does_not_shrink_the_count(repo: Path) -> None:
+    commit(repo, "mine.txt", lines(450))
+    git(repo, "switch", "-q", "main")
+    commit(repo, "other.txt", lines(9000), message="main moves on")
+    git(repo, "switch", "-q", "work")
+    git(repo, "merge", "-q", "--no-edit", "main")
+    assert fails(repo) == 1
