@@ -1,4 +1,4 @@
-# __NAME__
+# template-project
 
 Status: empty skeleton.
 
