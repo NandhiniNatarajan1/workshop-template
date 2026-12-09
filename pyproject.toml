@@ -30,7 +30,22 @@ src = ["src", "tests", "scripts"]
 # E,F: pycodestyle and pyflakes. I: import order. B: likely bugs. UP: modern syntax.
 # PT: pytest style. PGH: blanket "noqa" and "type: ignore" comments are errors.
 # RUF100: unused "noqa". scripts/guard.py checks this list is not shrunk.
-select = ["E", "F", "I", "B", "UP", "PGH", "PT", "RUF100"]
+# No silent fallbacks: E722/BLE001 (blind except), S110/S112 (swallowed errors), B904 and
+# TRY (raise properly), PLW1510 (subprocess must check), ERA001 (no commented-out code),
+# TID251 (bans contextlib.suppress). Exact codes only: whole families add noise that would
+# need "ignore", which the guard forbids. Never add SIM105, it suggests contextlib.suppress.
+select = [
+    "E", "F", "I", "B", "UP", "PGH", "PT", "RUF100",
+    "E722", "BLE001", "S110", "S112", "B904",
+    "TRY002", "TRY201", "TRY203", "TRY300", "TRY301", "TRY400", "TRY401",
+    "PLW1510", "ERA001", "TID251",
+]
+
+[tool.ruff.lint.flake8-bandit]
+check-typed-exception = true
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"contextlib.suppress".msg = "Do not swallow errors. Handle the case explicitly or let it raise."
 
 [tool.basedpyright]
 include = ["src", "tests", "scripts"]
