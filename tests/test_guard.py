@@ -105,3 +105,34 @@ def test_guard_flags_extra_automation(tmp_path: Path, relative: str) -> None:
     extra.parent.mkdir(parents=True, exist_ok=True)
     extra.write_text("name: x\n")
     assert any(relative in problem for problem in guard.run(repo))
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        ".github/ISSUE_TEMPLATE/config.yml",
+        ".github/ISSUE_TEMPLATE/extra.md",
+        ".github/ISSUE_TEMPLATE/bug.yml",
+        ".github/FUNDING.yml",
+        ".github/dependabot.yml",
+    ],
+)
+def test_guard_refuses_unlisted_github_files(tmp_path: Path, relative: str) -> None:
+    repo = _copy_repo(tmp_path)
+    extra = repo / relative
+    extra.parent.mkdir(parents=True, exist_ok=True)
+    extra.write_text("x\n")
+    assert any(relative in problem for problem in guard.run(repo))
+
+
+@pytest.mark.parametrize("name", ["feature", "task", "subtask"])
+def test_each_issue_template_has_the_parts_agents_rely_on(name: str) -> None:
+    text = (ROOT / ".github" / "ISSUE_TEMPLATE" / f"{name}.md").read_text()
+    assert text.startswith("---\n")
+    assert f"labels: {name}" in text
+    assert "## Done means" in text
+
+
+def test_the_pull_request_template_asks_for_proof() -> None:
+    text = (ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md").read_text()
+    assert "## Proof" in text and "make check" in text

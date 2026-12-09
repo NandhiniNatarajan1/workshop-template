@@ -179,7 +179,14 @@ WORKFLOW = ".github/workflows/check.yml"
 # (env overrides, job names, triggers, a second workflow). Changing the workflow on purpose
 # means updating this hash, which is why this file needs human review.
 WORKFLOW_SHA256 = "584a4eaf7e4e4536e241e1e546f273cdbf4b547dbf77cf59ac791e1baaf130cd"
-ALLOWED_GITHUB_FILES = {WORKFLOW, ".github/CODEOWNERS"}
+ALLOWED_GITHUB_FILES = {
+    WORKFLOW,
+    ".github/CODEOWNERS",
+    ".github/PULL_REQUEST_TEMPLATE.md",
+    ".github/ISSUE_TEMPLATE/feature.md",
+    ".github/ISSUE_TEMPLATE/task.md",
+    ".github/ISSUE_TEMPLATE/subtask.md",
+}
 
 
 def check_workflows(root: Path) -> list[str]:
