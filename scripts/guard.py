@@ -7,6 +7,7 @@ is stopped only by code-owner review (a later step), not by this script.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import sys
 import tomllib
@@ -107,8 +108,35 @@ def check_code(root: Path) -> list[str]:
     return problems
 
 
+WORKFLOW = ".github/workflows/check.yml"
+# The CI gate is pinned byte for byte. Regex checks on YAML are too easy to get around
+# (env overrides, job names, triggers, a second workflow). Changing the workflow on purpose
+# means updating this hash, which is why this file needs human review.
+WORKFLOW_SHA256 = "fa46b9fdc9442a3cbb81a1d29429a7353c49b8f01b65ee5dfd056db989a0c9fc"
+ALLOWED_GITHUB_FILES = {WORKFLOW, ".github/CODEOWNERS"}
+
+
+def check_workflows(root: Path) -> list[str]:
+    """The CI gate must be exactly the reviewed workflow, and the only automation."""
+    problems: list[str] = []
+    main_file = root / WORKFLOW
+    if not main_file.is_file():
+        return [f"{WORKFLOW} is missing"]
+    digest = hashlib.sha256(main_file.read_bytes()).hexdigest()
+    if digest != WORKFLOW_SHA256:
+        problems.append(
+            f"{WORKFLOW} differs from the reviewed version; if the change is intended, "
+            "a human updates WORKFLOW_SHA256 in scripts/guard.py"
+        )
+    for path in sorted((root / ".github").rglob("*")):
+        relative = path.relative_to(root).as_posix()
+        if path.is_file() and relative not in ALLOWED_GITHUB_FILES:
+            problems.append(f"{relative}: only {WORKFLOW} and CODEOWNERS may live in .github")
+    return problems
+
+
 def run(root: Path) -> list[str]:
-    return check_makefile(root) + check_pyproject(root) + check_code(root)
+    return check_makefile(root) + check_pyproject(root) + check_code(root) + check_workflows(root)
 
 
 def main() -> int:
