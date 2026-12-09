@@ -15,6 +15,7 @@ def _copy_repo(destination: Path) -> Path:
         shutil.copytree(
             ROOT / folder, destination / folder, ignore=shutil.ignore_patterns("__pycache__")
         )
+    shutil.copytree(ROOT / ".github", destination / ".github")
     return destination
 
 
@@ -63,3 +64,44 @@ def test_guard_flags_hollow_test_tricks(tmp_path: Path, line: str) -> None:
     repo = _copy_repo(tmp_path)
     (repo / "tests" / "test_extra.py").write_text(f"{line}\n")
     assert any("test_extra.py" in problem for problem in guard.run(repo))
+
+
+def _workflow(repo: Path) -> Path:
+    return repo / ".github" / "workflows" / "check.yml"
+
+
+def test_guard_flags_any_change_to_the_workflow(tmp_path: Path) -> None:
+    repo = _copy_repo(tmp_path)
+    workflow = _workflow(repo)
+    workflow.write_text(workflow.read_text().replace("run: make check", "run: echo ok"))
+    assert any("differs from the reviewed version" in problem for problem in guard.run(repo))
+
+
+def test_guard_flags_a_whitespace_only_change_too(tmp_path: Path) -> None:
+    repo = _copy_repo(tmp_path)
+    workflow = _workflow(repo)
+    workflow.write_text(workflow.read_text() + "\n# harmless?\n")
+    assert any("differs from the reviewed version" in problem for problem in guard.run(repo))
+
+
+def test_guard_flags_a_missing_workflow(tmp_path: Path) -> None:
+    repo = _copy_repo(tmp_path)
+    _workflow(repo).unlink()
+    assert any("is missing" in problem for problem in guard.run(repo))
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        ".github/workflows/other.yml",
+        ".github/workflows/other.yaml",
+        ".github/actions/x/action.yml",
+        ".github/workflows/sub/check.yml",
+    ],
+)
+def test_guard_flags_extra_automation(tmp_path: Path, relative: str) -> None:
+    repo = _copy_repo(tmp_path)
+    extra = repo / relative
+    extra.parent.mkdir(parents=True, exist_ok=True)
+    extra.write_text("name: x\n")
+    assert any(relative in problem for problem in guard.run(repo))
