@@ -135,4 +135,5 @@ def test_each_issue_template_has_the_parts_agents_rely_on(name: str) -> None:
 
 def test_the_pull_request_template_asks_for_proof() -> None:
     text = (ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md").read_text()
-    assert "## Proof" in text and "make check" in text
+    assert "## Proof" in text
+    assert "make check" in text
