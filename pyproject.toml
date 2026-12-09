@@ -38,7 +38,7 @@ select = [
     "E", "F", "I", "B", "UP", "PGH", "PT", "RUF100",
     "E722", "BLE001", "S110", "S112", "B904",
     "TRY002", "TRY201", "TRY203", "TRY300", "TRY301", "TRY400", "TRY401",
-    "PLW1510", "ERA001", "TID251",
+    "PLW1510", "ERA001", "TID251", "S102", "S307",
 ]
 
 [tool.ruff.lint.flake8-bandit]

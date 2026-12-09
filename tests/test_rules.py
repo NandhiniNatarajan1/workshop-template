@@ -64,7 +64,7 @@ HIDERS = {
 @pytest.mark.parametrize("code", SWALLOWERS.values(), ids=SWALLOWERS.keys())
 def test_guard_flags_a_handler_that_does_not_raise(tmp_path: Path, code: str) -> None:
     problems = guard.run(_with_module(tmp_path, code))
-    assert any("does not raise" in problem for problem in problems)
+    assert any("does not always raise" in problem for problem in problems)
 
 
 @pytest.mark.parametrize("code", HIDERS.values(), ids=HIDERS.keys())
@@ -85,8 +85,15 @@ def test_a_handler_that_re_raises_is_fine(tmp_path: Path) -> None:
 
 def test_an_allowlisted_handler_is_accepted(tmp_path: Path) -> None:
     repo = _with_module(tmp_path, SWALLOWERS["handler that only passes"])
-    (repo / "scripts" / "fallback_allowlist.txt").write_text(f"src/{PACKAGE}/bad.py::f\n")
+    allowlist = repo / "scripts" / "fallback_allowlist.txt"
+    allowlist.write_text(f"src/{PACKAGE}/bad.py::f#0 | the optional dependency may be missing\n")
     assert guard.run(repo) == []
+    allowlist.write_text(f"src/{PACKAGE}/bad.py::f#0\n")
+    assert any("needs a reason" in problem for problem in guard.run(repo))
+    allowlist.write_text(
+        f"src/{PACKAGE}/bad.py::f#0 | reason\nsrc/{PACKAGE}/gone.py::g#0 | stale\n"
+    )
+    assert any("stale entry" in problem for problem in guard.run(repo))
 
 
 @pytest.mark.parametrize(
@@ -182,3 +189,198 @@ def test_a_typed_swallow_is_caught_with_the_project_config(tmp_path: Path) -> No
     sample.write_text(src("try:", "    pass", "except KeyError:", "    pass"))
     failure = _ruff("--config", str(ROOT / "pyproject.toml"), "--select", "S110", str(sample))
     assert "S110" in failure.stdout
+
+
+# ---- the bypasses a reviewer found; each must now fail ----
+
+DEAD_RAISES = {
+    "if False": src(
+        "def f():",
+        "    try:",
+        "        g()",
+        "    except ValueError:",
+        "        if False:",
+        "            raise",
+        "        return 1",
+    ),
+    "conditional": src(
+        "def f():",
+        "    try:",
+        "        g()",
+        "    except ValueError:",
+        "        if g() > 5:",
+        "            raise ValueError('x') from None",
+        "        return 1",
+    ),
+    "nested def": src(
+        "def f():",
+        "    try:",
+        "        g()",
+        "    except ValueError:",
+        "        def h():",
+        "            raise",
+        "        return 1",
+    ),
+    "raise after return": src(
+        "def f():",
+        "    try:",
+        "        g()",
+        "    except ValueError:",
+        "        return 1",
+        "        raise",
+    ),
+    "empty loop": src(
+        "def f():",
+        "    try:",
+        "        g()",
+        "    except ValueError:",
+        "        for _ in []:",
+        "            raise",
+        "        return 1",
+    ),
+}
+
+
+@pytest.mark.parametrize("code", DEAD_RAISES.values(), ids=DEAD_RAISES.keys())
+def test_a_raise_that_can_never_fire_does_not_count(tmp_path: Path, code: str) -> None:
+    assert any("does not always raise" in p for p in guard.run(_with_module(tmp_path, code)))
+
+
+def test_real_ways_to_fail_loudly_are_accepted(tmp_path: Path) -> None:
+    code = src(
+        "import sys",
+        "def a():",
+        "    try:",
+        "        g()",
+        "    except OSError as error:",
+        "        if error.errno == 2:",
+        "            raise SystemExit(2) from error",
+        "        else:",
+        "            raise",
+        "def b():",
+        "    try:",
+        "        g()",
+        "    except ValueError as error:",
+        "        sys.exit(f'bad input: {error}')",
+    )
+    assert guard.run(_with_module(tmp_path, code)) == []
+
+
+def test_exiting_with_success_from_a_handler_is_a_swallow(tmp_path: Path) -> None:
+    code = src(
+        "import sys",
+        "def f():",
+        "    try:",
+        "        g()",
+        "    except OSError:",
+        "        sys.exit(0)",
+    )
+    assert any("does not always raise" in p for p in guard.run(_with_module(tmp_path, code)))
+
+
+@pytest.mark.parametrize(
+    "where", ["app/a.py", "top_level.py", "src/template_project/sub/deep/c.py"]
+)
+def test_handlers_anywhere_outside_scripts_are_checked(tmp_path: Path, where: str) -> None:
+    repo = _copy_repo(tmp_path)
+    target = repo / where
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(SWALLOWERS["handler that returns a default"])
+    assert any(where in p and "does not always raise" in p for p in guard.run(repo))
+
+
+def test_notebooks_are_refused(tmp_path: Path) -> None:
+    repo = _copy_repo(tmp_path)
+    (repo / "analysis.ipynb").write_text("{}")
+    assert any("notebooks cannot be checked" in p for p in guard.run(repo))
+
+
+@pytest.mark.parametrize(
+    "name", ["pyproject.toml", "ruff.toml", ".ruff.toml", "pyrightconfig.json"]
+)
+def test_a_nested_config_file_is_refused(tmp_path: Path, name: str) -> None:
+    repo = _copy_repo(tmp_path)
+    (repo / "src" / PACKAGE / name).write_text("x")
+    assert any(f"src/{PACKAGE}/{name}" in p and "override" in p for p in guard.run(repo))
+
+
+def test_a_type_checker_baseline_is_refused(tmp_path: Path) -> None:
+    repo = _copy_repo(tmp_path)
+    (repo / ".basedpyright").mkdir()
+    assert any("baseline" in p for p in guard.run(repo))
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"x = 1  {NOQA.upper()}: TID251",
+        "x = 1  # No" + "qa:TID251",
+        "# ruff" + ": ignore[TID251]",
+        "# ruff" + ": disable[TID251]",
+        "# NO" + "SEC",
+    ],
+)
+def test_suppression_comments_are_caught_in_any_case_and_form(tmp_path: Path, line: str) -> None:
+    assert guard.run(_with_module(tmp_path, line + "\n")) != []
+
+
+@pytest.mark.parametrize("rule", sorted(guard.REQUIRED_RULES))
+def test_every_required_rule_is_enforced(tmp_path: Path, rule: str) -> None:
+    repo = _copy_repo(tmp_path)
+    config = repo / "pyproject.toml"
+    text = config.read_text()
+    assert f'"{rule}"' in text
+    config.write_text(text.replace(f'"{rule}", ', "", 1).replace(f', "{rule}"', "", 1))
+    assert any(rule in p for p in guard.run(repo)), rule
+
+
+HIDING_CALLS = {
+    "positional ignore": src("def f(b):", "    return b.decode('utf-8', 'ignore')"),
+    "replace": src("def f(path):", "    return open(path, errors='replace')"),
+    "non-literal check": src("import subprocess", "subprocess.run(['x'], check=0)"),
+    "kwargs": src("import subprocess", "subprocess.run(['x'], **{'check': False})"),
+    "simplefilter": src("import warnings", "warnings.simplefilter('ignore')"),
+    "action ignore": src("import warnings", "warnings.filterwarnings(action='ignore')"),
+    "gather kwargs": src(
+        "import asyncio",
+        "async def f(a):",
+        "    await asyncio.gather(*a, **{'return_exceptions': True})",
+    ),
+}
+
+
+@pytest.mark.parametrize("code", HIDING_CALLS.values(), ids=HIDING_CALLS.keys())
+def test_more_ways_to_hide_failures_are_caught(tmp_path: Path, code: str) -> None:
+    assert guard.run(_with_module(tmp_path, code)) != []
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "expect"),
+    [
+        (
+            'addopts = "--strict-markers"',
+            'addopts = "--strict-markers --deselect tests/test_smoke.py"',
+            "addopts",
+        ),
+        (
+            "[tool.pytest.ini_options]\n",
+            "[tool.pytest.ini_options]\nfilterwarnings = ['ignore']\n",
+            "filterwarnings",
+        ),
+        ("[tool.ruff.lint]\n", "[tool.ruff.lint]\nexclude = ['src']\n", "exclude"),
+        ('include = ["src", "tests", "scripts"]', 'include = ["scripts"]', "include"),
+        (
+            'typeCheckingMode = "standard"',
+            'typeCheckingMode = "standard"\nreportGeneralTypeIssues = false',
+            "reportGeneralTypeIssues",
+        ),
+    ],
+)
+def test_other_config_bypasses_are_caught(tmp_path: Path, old: str, new: str, expect: str) -> None:
+    repo = _copy_repo(tmp_path)
+    _edit_config(repo, old, new)
+    assert any(expect in p for p in guard.run(repo)), expect
+
+
+def test_exec_and_eval_are_banned_by_rule() -> None:
+    assert {"S102", "S307"} <= guard.REQUIRED_RULES
