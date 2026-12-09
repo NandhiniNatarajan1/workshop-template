@@ -1,0 +1,39 @@
+[project]
+name = "__NAME__"
+version = "0.0.0"
+description = "__NAME__"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.6",
+    "basedpyright>=1.18",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "scripts"]
+addopts = "--strict-markers"
+xfail_strict = true
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests", "scripts"]
+
+[tool.ruff.lint]
+# E,F: pycodestyle and pyflakes. I: import order. B: likely bugs. UP: modern syntax.
+# PT: pytest style. PGH: blanket "noqa" and "type: ignore" comments are errors.
+# RUF100: unused "noqa". scripts/guard.py checks this list is not shrunk.
+select = ["E", "F", "I", "B", "UP", "PGH", "PT", "RUF100"]
+
+[tool.basedpyright]
+include = ["src", "tests", "scripts"]
+extraPaths = ["src", "scripts"]
+typeCheckingMode = "standard"
+reportUnnecessaryTypeIgnoreComment = true

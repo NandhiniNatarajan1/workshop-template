@@ -1,0 +1,6 @@
+# Files only a human may change (read from the remote by the pre-push hook).
+# Makefile and PROTECTED are always protected.
+scripts/
+pyproject.toml
+.github/
+uv.lock

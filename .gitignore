@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+.DS_Store
+/data/
+/models/
+.agent/
+.uv-cache/
+.pytest_cache/
+.ruff_cache/
