@@ -43,7 +43,7 @@ REQUIRED_RULES = {
     "S307",
 }
 FORBIDDEN_RULES = {"SIM105"}  # SIM105 tells you to use contextlib.suppress
-SWALLOW_RULE_CODES = r"(BLE\d*|S110|S112|E722|TRY\d*|ERA\d*|SIM105|TID251)"
+SWALLOW_RULE_CODES = r"(BLE\d*|TRY\d*|ERA\d*|SIM\d*|S\d+|B904|PLW1510|TID\d*|E722|RUF100)"
 ALLOWLIST = "scripts/fallback_allowlist.txt"
 ALLOWED_TYPING_MODES = {"standard", "strict", "recommended", "all"}
 MIN_TESTS = 1
@@ -136,17 +136,18 @@ def check_pyproject(root: Path) -> list[str]:
             problems.append(f"basedpyright '{key}' hides files from the checks")
     if not {"src", "tests"} <= set(pyright.get("include", [])):
         problems.append("basedpyright include must cover src and tests")
-    for key, value in pyright.items():
-        if key.startswith("report") and value in (False, "none", "off"):
-            problems.append(f"basedpyright {key} is switched off")
+    for key in sorted(set(pyright) - BASEDPYRIGHT_KEYS):
+        problems.append(f"basedpyright setting {key!r} is not on the allowed list")
+    if "format" in ruff:
+        problems.append("ruff [format] settings could skip files; remove them")
 
     pytest_options = tool.get("pytest", {}).get("ini_options", {})
     if pytest_options.get("xfail_strict") is not True:
         problems.append("pytest xfail_strict must be true")
     if str(pytest_options.get("addopts", "")).strip() != "--strict-markers":
         problems.append("pytest addopts must be exactly --strict-markers")
-    if "filterwarnings" in pytest_options:
-        problems.append("pytest filterwarnings can hide problems; do not set it in the ini")
+    for key in sorted(set(pytest_options) - PYTEST_KEYS):
+        problems.append(f"pytest setting {key!r} is not on the allowed list")
     testpaths = pytest_options.get("testpaths", [])
     if not testpaths:
         problems.append("pytest testpaths is empty")
@@ -200,21 +201,29 @@ def check_workflows(root: Path) -> list[str]:
     return problems
 
 
-SKIP_DIRS = {
-    ".venv",
-    ".git",
-    ".uv-cache",
-    ".ruff_cache",
-    ".pytest_cache",
-    "__pycache__",
-    "node_modules",
+TOP_LEVEL_SKIP = {".venv", ".git", ".uv-cache", ".ruff_cache", ".pytest_cache"}
+OTHER_CONFIG_FILES = (
+    "pyproject.toml",
+    "ruff.toml",
+    ".ruff.toml",
+    "pyrightconfig.json",
+    "pytest.ini",
+    ".pytest.ini",
+    "tox.ini",
+    "setup.cfg",
+    "pytest.toml",
+)
+PYTEST_KEYS = {"testpaths", "pythonpath", "addopts", "xfail_strict"}
+BASEDPYRIGHT_KEYS = {
+    "include",
+    "extraPaths",
+    "typeCheckingMode",
+    "reportUnnecessaryTypeIgnoreComment",
 }
-EXIT_CALLS = {"sys.exit", "parser.error", "os._exit"}
-OTHER_CONFIG_FILES = ("pyproject.toml", "ruff.toml", ".ruff.toml", "pyrightconfig.json")
 
 
 def _files(root: Path, pattern: str) -> list[Path]:
-    found = [p for p in root.rglob(pattern) if not SKIP_DIRS & set(p.relative_to(root).parts)]
+    found = [p for p in root.rglob(pattern) if p.relative_to(root).parts[0] not in TOP_LEVEL_SKIP]
     return sorted(found)
 
 
@@ -229,8 +238,11 @@ def _allowlist(root: Path) -> tuple[dict[str, str], list[str]]:
             if not line or line.startswith("#"):
                 continue
             key, _, reason = line.partition("|")
-            if not reason.strip():
-                problems.append(f"{ALLOWLIST}: entry {key.strip()!r} needs a reason after '|'")
+            if len(reason.strip()) < 10:
+                problems.append(
+                    f"{ALLOWLIST}: entry {key.strip()!r} needs a real reason "
+                    "(10+ characters) after '|'"
+                )
             else:
                 entries[key.strip()] = reason.strip()
     return entries, problems
@@ -251,27 +263,48 @@ def _qualname_for(tree: ast.AST) -> dict[int, str]:
     return names
 
 
+def _is_error_exit(call: ast.Call) -> bool:
+    """sys.exit with exactly one literal argument that means failure (non-zero int or a message)."""
+    if ast.unparse(call.func) != "sys.exit" or call.keywords or len(call.args) != 1:
+        return False
+    arg = call.args[0]
+    if not isinstance(arg, ast.Constant) or isinstance(arg.value, bool):
+        return False
+    return (isinstance(arg.value, int) and arg.value != 0) or (
+        isinstance(arg.value, str) and bool(arg.value)
+    )
+
+
+def _leaves_early(statements: list[ast.stmt]) -> bool:
+    """True if a return, break or continue can end the handler before a later raise."""
+    stack: list[ast.AST] = list(statements)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Return | ast.Break | ast.Continue):
+            return True
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef):
+            continue
+        stack.extend(ast.iter_child_nodes(node))
+    return False
+
+
 def _always_raises(statements: list[ast.stmt]) -> bool:
-    """True when running these statements in order must end in a raise (or a real exit)."""
+    """True when the handler cannot return early and its statements end in a raise or error exit."""
+    return not _leaves_early(statements) and _ends_in_raise(statements)
+
+
+def _ends_in_raise(statements: list[ast.stmt]) -> bool:
     for node in statements:
         if isinstance(node, ast.Raise):
             return True
-        if isinstance(node, ast.Return | ast.Continue | ast.Break):
-            return False
-        if isinstance(node, ast.If) and _always_raises(node.body) and _always_raises(node.orelse):
+        if isinstance(node, ast.If) and _ends_in_raise(node.body) and _ends_in_raise(node.orelse):
             return True
-        if isinstance(node, ast.With | ast.AsyncWith) and _always_raises(node.body):
+        if (
+            isinstance(node, ast.Expr)
+            and isinstance(node.value, ast.Call)
+            and _is_error_exit(node.value)
+        ):
             return True
-        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
-            call = node.value
-            exits = ast.unparse(call.func) in EXIT_CALLS
-            zero = (
-                bool(call.args)
-                and isinstance(call.args[0], ast.Constant)
-                and call.args[0].value in (0, None)
-            )
-            if exits and not zero:
-                return True
     return False
 
 
@@ -295,23 +328,28 @@ def check_fallbacks(root: Path) -> list[str]:
             problems.append(f"{relative}: cannot be parsed ({error.msg}), so it cannot be checked")
             continue
         where = _qualname_for(tree)
+        handlers = sorted(
+            (n for n in ast.walk(tree) if isinstance(n, ast.ExceptHandler)),
+            key=lambda n: (n.lineno, n.col_offset),
+        )
         counters: dict[str, int] = {}
+        for node in handlers:
+            scope = where.get(id(node), "")
+            index = counters.get(scope, 0)
+            counters[scope] = index + 1
+            digest = hashlib.sha1(ast.dump(node).encode()).hexdigest()[:8]
+            key = f"{relative}::{scope}#{index}:{digest}"
+            if _always_raises(node.body):
+                continue
+            if key in allowed:
+                used.add(key)
+                continue
+            problems.append(
+                f"{relative}:{node.lineno}: exception handler does not always raise "
+                f"(a silent fallback); allowlist key would be {key}"
+            )
         for node in ast.walk(tree):
-            if isinstance(node, ast.ExceptHandler):
-                scope = where.get(id(node), "")
-                index = counters.get(scope, 0)
-                counters[scope] = index + 1
-                key = f"{relative}::{scope}#{index}"
-                if _always_raises(node.body):
-                    continue
-                if key in allowed:
-                    used.add(key)
-                    continue
-                problems.append(
-                    f"{relative}:{node.lineno}: exception handler does not always raise "
-                    f"(a silent fallback); allowlist key would be {key}"
-                )
-            elif isinstance(node, ast.Call):
+            if isinstance(node, ast.Call):
                 problems += _suspicious_call(node, relative)
     problems += [
         f"{ALLOWLIST}: stale entry {key!r} matches no handler"
@@ -323,6 +361,13 @@ def check_fallbacks(root: Path) -> list[str]:
                 problems.append(
                     f"{found.relative_to(root)} could override the checked configuration"
                 )
+    for conftest in _files(root, "conftest.py"):
+        for node in ast.walk(ast.parse(conftest.read_text())):
+            if isinstance(node, ast.FunctionDef) and node.name.startswith("pytest_"):
+                name = conftest.relative_to(root)
+                problems.append(f"{name}: a pytest hook ({node.name}) could change test results")
+    for folder in _files(root, "node_modules"):
+        problems.append(f"{folder.relative_to(root)}: node_modules hides code from the linters")
     for folder in _files(root, ".basedpyright"):
         problems.append(f"{folder.relative_to(root)} hides type errors with a baseline")
     return problems

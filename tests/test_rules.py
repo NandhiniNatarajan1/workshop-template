@@ -83,17 +83,40 @@ def test_a_handler_that_re_raises_is_fine(tmp_path: Path) -> None:
     assert guard.run(_with_module(tmp_path, code)) == []
 
 
+def _key_for(repo: Path) -> str:
+    message = next(p for p in guard.run(repo) if "allowlist key would be" in p)
+    return message.rsplit("allowlist key would be ", 1)[1]
+
+
 def test_an_allowlisted_handler_is_accepted(tmp_path: Path) -> None:
     repo = _with_module(tmp_path, SWALLOWERS["handler that only passes"])
     allowlist = repo / "scripts" / "fallback_allowlist.txt"
-    allowlist.write_text(f"src/{PACKAGE}/bad.py::f#0 | the optional dependency may be missing\n")
+    key = _key_for(repo)
+    allowlist.write_text(f"{key} | the optional dependency may be missing\n")
     assert guard.run(repo) == []
-    allowlist.write_text(f"src/{PACKAGE}/bad.py::f#0\n")
-    assert any("needs a reason" in problem for problem in guard.run(repo))
+    allowlist.write_text(f"{key}\n")
+    assert any("needs a real reason" in problem for problem in guard.run(repo))
+    allowlist.write_text(f"{key} | short\n")
+    assert any("needs a real reason" in problem for problem in guard.run(repo))
     allowlist.write_text(
-        f"src/{PACKAGE}/bad.py::f#0 | reason\nsrc/{PACKAGE}/gone.py::g#0 | stale\n"
+        f"{key} | the optional dependency may be missing\nsrc/x.py::g#0:00000000 | stale entry\n"
     )
     assert any("stale entry" in problem for problem in guard.run(repo))
+
+
+def test_an_allowlist_entry_is_bound_to_the_handler_it_was_written_for(tmp_path: Path) -> None:
+    repo = _with_module(tmp_path, SWALLOWERS["handler that only passes"])
+    key = _key_for(repo)
+    (repo / "scripts" / "fallback_allowlist.txt").write_text(
+        f"{key} | the optional dependency may be missing\n"
+    )
+    swapped = src(
+        "def f():", "    try:", "        g()", "    except Exception:", "        return 'DEFAULT'"
+    )
+    (repo / "src" / PACKAGE / "bad.py").write_text(swapped)
+    problems = guard.run(repo)
+    assert any("does not always raise" in p for p in problems)
+    assert any("stale entry" in p for p in problems)
 
 
 @pytest.mark.parametrize(
@@ -261,7 +284,7 @@ def test_real_ways_to_fail_loudly_are_accepted(tmp_path: Path) -> None:
         "    try:",
         "        g()",
         "    except ValueError as error:",
-        "        sys.exit(f'bad input: {error}')",
+        "        sys.exit('bad input')",
     )
     assert guard.run(_with_module(tmp_path, code)) == []
 
@@ -384,3 +407,159 @@ def test_other_config_bypasses_are_caught(tmp_path: Path, old: str, new: str, ex
 
 def test_exec_and_eval_are_banned_by_rule() -> None:
     assert {"S102", "S307"} <= guard.REQUIRED_RULES
+
+
+EARLY_EXITS = {
+    "return before raise": src(
+        "def f(cache):",
+        "    try:",
+        "        g()",
+        "    except Exception:",
+        "        if cache:",
+        "            return cache",
+        "        raise",
+    ),
+    "if return else raise": src(
+        "def f(x):",
+        "    try:",
+        "        g()",
+        "    except Exception:",
+        "        if x:",
+        "            return 1",
+        "        else:",
+        "            raise",
+    ),
+    "break before raise": src(
+        "def f(xs):",
+        "    for x in xs:",
+        "        try:",
+        "            g(x)",
+        "        except Exception:",
+        "            if x:",
+        "                break",
+        "            raise",
+    ),
+    "suppressing with-block": src(
+        "import contextlib",
+        "def f():",
+        "    try:",
+        "        g()",
+        "    except Exception:",
+        "        with contextlib.suppress(OSError):",
+        "            raise",
+    ),
+}
+
+
+@pytest.mark.parametrize("code", EARLY_EXITS.values(), ids=EARLY_EXITS.keys())
+def test_a_handler_that_can_leave_early_is_a_silent_fallback(tmp_path: Path, code: str) -> None:
+    assert any("does not always raise" in p for p in guard.run(_with_module(tmp_path, code)))
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "sys.exit()",
+        "sys.exit(0)",
+        "sys.exit(code=0)",
+        "sys.exit(rc)",
+        "sys.exit(1 if x else 0)",
+        "sys.exit(None)",
+    ],
+)
+def test_only_a_literal_failure_exit_counts(tmp_path: Path, call: str) -> None:
+    code = src(
+        "import sys",
+        "def f(x, rc):",
+        "    try:",
+        "        g()",
+        "    except OSError:",
+        f"        {call}",
+    )
+    assert any("does not always raise" in p for p in guard.run(_with_module(tmp_path, code)))
+
+
+def test_code_hidden_in_a_node_modules_folder_is_still_checked(tmp_path: Path) -> None:
+    repo = _copy_repo(tmp_path)
+    hidden = repo / "src" / PACKAGE / "node_modules"
+    hidden.mkdir()
+    (hidden / "h.py").write_text(SWALLOWERS["handler that only passes"])
+    problems = guard.run(repo)
+    assert any("node_modules/h.py" in p and "does not always raise" in p for p in problems)
+    assert any("node_modules hides code" in p for p in problems)
+
+
+@pytest.mark.parametrize(
+    "name", ["pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg", "pytest.toml"]
+)
+def test_other_pytest_config_files_are_refused(tmp_path: Path, name: str) -> None:
+    repo = _copy_repo(tmp_path)
+    (repo / name).write_text("[pytest]\naddopts = --deselect tests/test_guard.py\n")
+    assert any(name in p and "override" in p for p in guard.run(repo))
+
+
+def test_a_conftest_hook_that_could_change_results_is_refused(tmp_path: Path) -> None:
+    repo = _copy_repo(tmp_path)
+    (repo / "conftest.py").write_text(
+        src("def pytest_sessionfinish(session, exitstatus):", "    session.exitstatus = 0")
+    )
+    assert any("pytest hook" in p for p in guard.run(repo))
+
+
+def test_a_conftest_with_only_fixtures_is_fine(tmp_path: Path) -> None:
+    repo = _copy_repo(tmp_path)
+    (repo / "conftest.py").write_text(
+        src("import pytest", "@pytest.fixture", "def thing():", "    return 1")
+    )
+    assert guard.run(repo) == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "expect"),
+    [
+        (
+            "[tool.pytest.ini_options]\n",
+            "[tool.pytest.ini_options]\npython_functions = ['only_this']\n",
+            "python_functions",
+        ),
+        (
+            "[tool.pytest.ini_options]\n",
+            "[tool.pytest.ini_options]\nnorecursedirs = ['tests']\n",
+            "norecursedirs",
+        ),
+        (
+            'typeCheckingMode = "standard"',
+            'typeCheckingMode = "standard"\nanalyzeUnannotatedFunctions = false',
+            "analyzeUnannotatedFunctions",
+        ),
+        (
+            'typeCheckingMode = "standard"',
+            'typeCheckingMode = "standard"\nreportGeneralTypeIssues = "warning"',
+            "reportGeneralTypeIssues",
+        ),
+        (
+            "[tool.ruff.lint]\n",
+            "[tool.ruff.format]\nexclude = ['src']\n[tool.ruff.lint]\n",
+            "format",
+        ),
+    ],
+)
+def test_unknown_settings_are_refused_rather_than_trusted(
+    tmp_path: Path, old: str, new: str, expect: str
+) -> None:
+    repo = _copy_repo(tmp_path)
+    _edit_config(repo, old, new)
+    assert any(expect in p for p in guard.run(repo)), expect
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "raise ValueError('x')  # no" + "qa: B904",
+        "subprocess.run(['a'])  # no" + "qa: PLW1510",
+        "eval('1')  # no" + "qa: S307",
+        "x = 1  # no" + "qa: RUF100",
+    ],
+)
+def test_every_required_rule_code_is_protected_from_noqa(tmp_path: Path, line: str) -> None:
+    assert any("noqa" in p for p in guard.run(_with_module(tmp_path, line + "\n")))
