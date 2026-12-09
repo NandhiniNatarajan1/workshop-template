@@ -178,7 +178,7 @@ WORKFLOW = ".github/workflows/check.yml"
 # The CI gate is pinned byte for byte. Regex checks on YAML are too easy to get around
 # (env overrides, job names, triggers, a second workflow). Changing the workflow on purpose
 # means updating this hash, which is why this file needs human review.
-WORKFLOW_SHA256 = "fa46b9fdc9442a3cbb81a1d29429a7353c49b8f01b65ee5dfd056db989a0c9fc"
+WORKFLOW_SHA256 = "584a4eaf7e4e4536e241e1e546f273cdbf4b547dbf77cf59ac791e1baaf130cd"
 ALLOWED_GITHUB_FILES = {WORKFLOW, ".github/CODEOWNERS"}
 
 
