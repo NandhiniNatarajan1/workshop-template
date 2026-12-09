@@ -179,7 +179,29 @@ WORKFLOW = ".github/workflows/check.yml"
 # (env overrides, job names, triggers, a second workflow). Changing the workflow on purpose
 # means updating this hash, which is why this file needs human review.
 WORKFLOW_SHA256 = "584a4eaf7e4e4536e241e1e546f273cdbf4b547dbf77cf59ac791e1baaf130cd"
-ALLOWED_GITHUB_FILES = {WORKFLOW, ".github/CODEOWNERS"}
+ALLOWED_GITHUB_FILES = {
+    WORKFLOW,
+    ".github/CODEOWNERS",
+    ".github/PULL_REQUEST_TEMPLATE.md",
+    ".github/ISSUE_TEMPLATE/feature.md",
+    ".github/ISSUE_TEMPLATE/task.md",
+    ".github/ISSUE_TEMPLATE/subtask.md",
+}
+# Templates are read by agents as trusted text, so they are pinned byte for byte like the workflow.
+TEMPLATE_SHA256 = {
+    ".github/PULL_REQUEST_TEMPLATE.md": (
+        "9184c79e856cb2b280179b9f9f5fa41c2c6699bf7434128a67d767a6b2cdff12"
+    ),
+    ".github/ISSUE_TEMPLATE/feature.md": (
+        "11b7e01d85260cf66049f60ad631701b50828e6abd46540cbe0e06dfc1d46fa5"
+    ),
+    ".github/ISSUE_TEMPLATE/task.md": (
+        "6a077f7ddcff4c0a2a46db7ff8bdafb4681981ada0f481f02ab3fb5d702b4924"
+    ),
+    ".github/ISSUE_TEMPLATE/subtask.md": (
+        "09fbee29f2bbd9ec9cd2645b3e5f0b23ce05e2050e3b52854c2fe0ee8da73822"
+    ),
+}
 
 
 def check_workflows(root: Path) -> list[str]:
@@ -194,10 +216,25 @@ def check_workflows(root: Path) -> list[str]:
             f"{WORKFLOW} differs from the reviewed version; if the change is intended, "
             "a human updates WORKFLOW_SHA256 in scripts/guard.py"
         )
-    for path in sorted((root / ".github").rglob("*")):
+    github = root / ".github"
+    for path in sorted(github.rglob("*")) if github.is_dir() else []:
         relative = path.relative_to(root).as_posix()
-        if path.is_file() and relative not in ALLOWED_GITHUB_FILES:
-            problems.append(f"{relative}: only {WORKFLOW} and CODEOWNERS may live in .github")
+        if path.is_symlink():
+            problems.append(f"{relative}: symbolic links are not allowed in .github")
+        elif path.is_file() and relative not in ALLOWED_GITHUB_FILES:
+            problems.append(
+                f"{relative}: only the workflow, CODEOWNERS and the issue and PR templates "
+                "may live in .github"
+            )
+        elif path.is_file() and relative in TEMPLATE_SHA256:
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            if digest != TEMPLATE_SHA256[relative]:
+                problems.append(
+                    f"{relative} differs from the reviewed template; "
+                    "a human updates TEMPLATE_SHA256 if intended"
+                )
+    if github.is_symlink():
+        problems.append(".github is a symbolic link")
     return problems
 
 

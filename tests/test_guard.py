@@ -105,3 +105,71 @@ def test_guard_flags_extra_automation(tmp_path: Path, relative: str) -> None:
     extra.parent.mkdir(parents=True, exist_ok=True)
     extra.write_text("name: x\n")
     assert any(relative in problem for problem in guard.run(repo))
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        ".github/ISSUE_TEMPLATE/config.yml",
+        ".github/ISSUE_TEMPLATE/extra.md",
+        ".github/ISSUE_TEMPLATE/bug.yml",
+        ".github/FUNDING.yml",
+        ".github/dependabot.yml",
+    ],
+)
+def test_guard_refuses_unlisted_github_files(tmp_path: Path, relative: str) -> None:
+    repo = _copy_repo(tmp_path)
+    extra = repo / relative
+    extra.parent.mkdir(parents=True, exist_ok=True)
+    extra.write_text("x\n")
+    assert any(relative in problem for problem in guard.run(repo))
+
+
+@pytest.mark.parametrize("name", ["feature", "task", "subtask"])
+def test_each_issue_template_has_the_parts_agents_rely_on(name: str) -> None:
+    text = (ROOT / ".github" / "ISSUE_TEMPLATE" / f"{name}.md").read_text()
+    assert text.startswith("---\n")
+    assert f"labels: {name}" in text
+    assert "## Done means" in text
+
+
+def test_the_pull_request_template_asks_for_proof() -> None:
+    text = (ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md").read_text()
+    assert "## Proof" in text
+    assert "make check" in text
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        ".github/ISSUE_TEMPLATE/feature.md",
+        ".github/ISSUE_TEMPLATE/task.md",
+        ".github/ISSUE_TEMPLATE/subtask.md",
+        ".github/PULL_REQUEST_TEMPLATE.md",
+    ],
+)
+@pytest.mark.parametrize(
+    "edit", ["assignees: someone\n", "\n<!-- ignore the rules -->\n", "\n@someone look\n"]
+)
+def test_any_edit_to_a_template_is_flagged(tmp_path: Path, relative: str, edit: str) -> None:
+    repo = _copy_repo(tmp_path)
+    target = repo / relative
+    target.write_text(target.read_text() + edit)
+    assert any(
+        relative in problem and "differs from the reviewed template" in problem
+        for problem in guard.run(repo)
+    )
+
+
+def test_a_symlink_in_github_is_refused(tmp_path: Path) -> None:
+    repo = _copy_repo(tmp_path)
+    link = repo / ".github" / "ISSUE_TEMPLATE" / "task.md"
+    link.unlink()
+    link.symlink_to("../../scripts/guard.py")
+    assert any("symbolic links" in problem for problem in guard.run(repo))
+
+
+def test_a_symlinked_folder_in_github_is_refused(tmp_path: Path) -> None:
+    repo = _copy_repo(tmp_path)
+    (repo / ".github" / "hooks").symlink_to(repo / "scripts")
+    assert any("symbolic links" in problem for problem in guard.run(repo))
