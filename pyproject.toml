@@ -1,7 +1,7 @@
 [project]
-name = "__NAME__"
+name = "template-project"
 version = "0.0.0"
-description = "__NAME__"
+description = "template-project"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = []

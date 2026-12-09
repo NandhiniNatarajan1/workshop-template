@@ -1,5 +1,5 @@
-import __PKG__
+import template_project
 
 
 def test_package_imports() -> None:
-    assert __PKG__.__doc__
+    assert template_project.__doc__
