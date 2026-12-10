@@ -191,7 +191,7 @@ ALLOWED_GITHUB_FILES = {
 # Templates are read by agents as trusted text, so they are pinned byte for byte like the workflow.
 TEMPLATE_SHA256 = {
     ".github/workflows/importance.yml": (
-        "71b25b6423c8833f613546d5259a17f080bd04afb2b90d18569ae9a33c861956"
+        "087e54b11518d80963f54880c1c6e4acf84fd6d4dd793c8f7195ce6d450c71b7"
     ),
     ".github/PULL_REQUEST_TEMPLATE.md": (
         "9184c79e856cb2b280179b9f9f5fa41c2c6699bf7434128a67d767a6b2cdff12"

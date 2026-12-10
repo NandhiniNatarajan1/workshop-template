@@ -4,6 +4,7 @@ on:
 permissions:
   contents: read
   pull-requests: read
+  statuses: write
 jobs:
   importance:
     runs-on: ubuntu-latest
@@ -15,8 +16,9 @@ jobs:
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           HEAD: ${{ github.event.pull_request.head.sha }}
+          CHANGED: ${{ github.event.pull_request.changed_files }}
         run: |
-          gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | [.filename, .status, (.additions|tostring), (.deletions|tostring)] | @tsv' > files.tsv
+          gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | [.filename, (.previous_filename // ""), .status, (.additions|tostring), (.deletions|tostring)] | @tsv' > files.tsv
           python3 - <<'PY'
           import fnmatch, os
 
@@ -25,7 +27,9 @@ jobs:
               "scripts/*", "scripts/**", "CODEOWNERS", "PROTECTED", "CLAUDE.md", "*conftest.py",
               "skills/**", "commands/**", "*.md.skill", "install_*.py", "*hook*.py", "agent_token.py",
               "safe_post.py", "issue_*.py", "publish_check.py", "harden_repo.py", ".gitattributes",
-              ".pre-commit-config.yaml", ".python-version",
+              ".pre-commit-config.yaml", ".python-version", "tests/test_guard.py", "tests/test_rules*.py",
+              "tests/test_workflow_pin.py", "tests/test_pr_size.py", "credential_check.py", "bot_gh.py",
+              "importance.py", "review_queue.py",
           ]
           MEDIUM = ["src/*", "src/**"]
           LOW = ["tests/*.py", "tests/**/*.py", "README.md", "docs/*", "docs/**"]
@@ -42,15 +46,18 @@ jobs:
           order = {"low": 0, "medium": 1, "high": 2}
           rows, overall, added, deleted = [], "low", 0, 0
           for line in open("files.tsv"):
-              name, status, plus, minus = line.rstrip("\n").split("\t")
-              level = rate(name)
+              name, before, status, plus, minus = line.rstrip("\n").split("\t")
+              level = max(rate(name), rate(before) if before else "low", key=order.get)
               overall = max(overall, level, key=order.get)
               added, deleted = added + int(plus), deleted + int(minus)
               rows.append(f"| {level} | {status} | `{name}` | +{plus} -{minus} |")
+          note = ""
+          if len(rows) != int(os.environ["CHANGED"]):
+              overall, note = "high", f" GitHub listed {len(rows)} of {os.environ['CHANGED']} files, so this is rated HIGH."
           summary = [
               f"## Importance: **{overall.upper()}**",
               "",
-              f"Head commit `{os.environ['HEAD'][:12]}`: {len(rows)} files, +{added} -{deleted}.",
+              f"Head commit `{os.environ['HEAD'][:12]}`: {len(rows)} files, +{added} -{deleted}.{note}",
               "Computed from GitHub's file list by this workflow; the agent cannot set it.",
               "",
               "| importance | change | file | lines |",
@@ -59,5 +66,11 @@ jobs:
           ]
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
               out.write("\n".join(summary) + "\n")
+          high = sum(1 for r in rows if r.startswith("| high"))
+          with open("status.txt", "w") as out:
+              out.write(f"{overall.upper()}: {high} high-importance of {len(rows)} files")
           print(f"importance: {overall}")
           PY
+          gh api "repos/$REPO/statuses/$HEAD" -f state=success -f context=importance \
+            -f description="$(cat status.txt)" \
+            -f target_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" > /dev/null
