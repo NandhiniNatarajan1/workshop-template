@@ -1,4 +1,7 @@
-# The files that make up the gate. A change to any of them needs the owner's approval.
+# Every change needs the owner's approval (apps cannot be code owners, so no bot can stand in).
+* @NandhiniNatarajan1
+
+# The files that make up the gate, listed explicitly as well.
 /CODEOWNERS @NandhiniNatarajan1
 /PROTECTED @NandhiniNatarajan1
 /CLAUDE.md @NandhiniNatarajan1
