@@ -1,0 +1,12 @@
+# Every change needs the owner's approval (apps cannot be code owners, so no bot can stand in).
+* @NandhiniNatarajan1
+
+# The files that make up the gate, listed explicitly as well.
+/CODEOWNERS @NandhiniNatarajan1
+/PROTECTED @NandhiniNatarajan1
+/CLAUDE.md @NandhiniNatarajan1
+/Makefile @NandhiniNatarajan1
+/pyproject.toml @NandhiniNatarajan1
+/uv.lock @NandhiniNatarajan1
+/scripts/ @NandhiniNatarajan1
+/.github/ @NandhiniNatarajan1
