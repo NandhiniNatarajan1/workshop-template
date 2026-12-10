@@ -1,0 +1,63 @@
+name: importance
+on:
+  pull_request:
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  importance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Rate the change from GitHub's file list (no PR code is run)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | [.filename, .status, (.additions|tostring), (.deletions|tostring)] | @tsv' > files.tsv
+          python3 - <<'PY'
+          import fnmatch, os
+
+          HIGH = [
+              ".github/*", ".github/**", "Makefile", "pyproject.toml", "uv.lock", "requirements*.txt",
+              "scripts/*", "scripts/**", "CODEOWNERS", "PROTECTED", "CLAUDE.md", "*conftest.py",
+              "skills/**", "commands/**", "*.md.skill", "install_*.py", "*hook*.py", "agent_token.py",
+              "safe_post.py", "issue_*.py", "publish_check.py", "harden_repo.py", ".gitattributes",
+              ".pre-commit-config.yaml", ".python-version",
+          ]
+          MEDIUM = ["src/*", "src/**"]
+          LOW = ["tests/*.py", "tests/**/*.py", "README.md", "docs/*", "docs/**"]
+
+          def rate(path):
+              if any(fnmatch.fnmatch(path, p) for p in HIGH):
+                  return "high"
+              if any(fnmatch.fnmatch(path, p) for p in MEDIUM):
+                  return "medium"
+              if any(fnmatch.fnmatch(path, p) for p in LOW):
+                  return "low"
+              return "high"
+
+          order = {"low": 0, "medium": 1, "high": 2}
+          rows, overall, added, deleted = [], "low", 0, 0
+          for line in open("files.tsv"):
+              name, status, plus, minus = line.rstrip("\n").split("\t")
+              level = rate(name)
+              overall = max(overall, level, key=order.get)
+              added, deleted = added + int(plus), deleted + int(minus)
+              rows.append(f"| {level} | {status} | `{name}` | +{plus} -{minus} |")
+          summary = [
+              f"## Importance: **{overall.upper()}**",
+              "",
+              f"Head commit `{os.environ['HEAD'][:12]}`: {len(rows)} files, +{added} -{deleted}.",
+              "Computed from GitHub's file list by this workflow; the agent cannot set it.",
+              "",
+              "| importance | change | file | lines |",
+              "|---|---|---|---|",
+              *rows,
+          ]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              out.write("\n".join(summary) + "\n")
+          print(f"importance: {overall}")
+          PY

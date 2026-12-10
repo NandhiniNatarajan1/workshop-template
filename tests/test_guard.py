@@ -146,6 +146,7 @@ def test_the_pull_request_template_asks_for_proof() -> None:
         ".github/ISSUE_TEMPLATE/task.md",
         ".github/ISSUE_TEMPLATE/subtask.md",
         ".github/PULL_REQUEST_TEMPLATE.md",
+        ".github/workflows/importance.yml",
     ],
 )
 @pytest.mark.parametrize(
