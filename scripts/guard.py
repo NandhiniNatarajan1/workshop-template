@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import os
 import re
 import sys
 import tomllib
@@ -263,8 +264,22 @@ BASEDPYRIGHT_KEYS = {
 }
 
 
+def _in_nested_repository(root: Path, path: Path) -> bool:
+    """True when the path is in, or is, a folder below root with its own .git entry.
+
+    Such a folder is a separate repository or a task worktree, checked by its own guard. Git
+    never tracks a path named .git, so a fresh checkout in CI has no such folder to skip.
+    """
+    parts = path.relative_to(root).parts
+    return any(os.path.lexists(root.joinpath(*parts[:i], ".git")) for i in range(1, len(parts) + 1))
+
+
 def _files(root: Path, pattern: str) -> list[Path]:
-    found = [p for p in root.rglob(pattern) if p.relative_to(root).parts[0] not in TOP_LEVEL_SKIP]
+    found = [
+        p
+        for p in root.rglob(pattern)
+        if p.relative_to(root).parts[0] not in TOP_LEVEL_SKIP and not _in_nested_repository(root, p)
+    ]
     return sorted(found)
 
 
