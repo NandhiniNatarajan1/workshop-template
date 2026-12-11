@@ -499,6 +499,17 @@ def test_a_nested_repository_or_worktree_is_left_to_its_own_guard(
     assert guard.run(repo) == before
 
 
+@pytest.mark.parametrize("where", ["src/hidden", "deep/.agent/7-task"])
+def test_a_git_entry_outside_agent_hides_nothing(tmp_path: Path, where: str) -> None:
+    repo = _copy_repo(tmp_path)
+    (repo / ".git").mkdir()
+    folder = repo / where
+    _hide_swallower(folder)
+    (folder / ".git").write_text("gitdir: /elsewhere\n")
+    problems = guard.run(repo)
+    assert any(f"{where}/h.py" in p and "does not always raise" in p for p in problems)
+
+
 def test_code_under_agent_without_its_own_git_is_still_checked(tmp_path: Path) -> None:
     repo = _copy_repo(tmp_path)
     _hide_swallower(repo / ".agent" / "7-task")

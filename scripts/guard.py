@@ -264,21 +264,25 @@ BASEDPYRIGHT_KEYS = {
 }
 
 
-def _in_nested_repository(root: Path, path: Path) -> bool:
-    """True when the path is in, or is, a folder below root with its own .git entry.
+def _in_task_worktree(root: Path, path: Path) -> bool:
+    """True for a path inside `.agent/<name>/` when that folder has its own .git entry.
 
-    Such a folder is a separate repository or a task worktree, checked by its own guard. Git
-    never tracks a path named .git, so a fresh checkout in CI has no such folder to skip.
+    That is a task worktree, checked by its own guard. Only that one place is skipped, so a .git
+    file dropped anywhere else hides nothing; git never tracks a .git path, so CI skips nothing.
     """
     parts = path.relative_to(root).parts
-    return any(os.path.lexists(root.joinpath(*parts[:i], ".git")) for i in range(1, len(parts) + 1))
+    return (
+        len(parts) >= 2
+        and parts[0] == ".agent"
+        and os.path.lexists(root / ".agent" / parts[1] / ".git")
+    )
 
 
 def _files(root: Path, pattern: str) -> list[Path]:
     found = [
         p
         for p in root.rglob(pattern)
-        if p.relative_to(root).parts[0] not in TOP_LEVEL_SKIP and not _in_nested_repository(root, p)
+        if p.relative_to(root).parts[0] not in TOP_LEVEL_SKIP and not _in_task_worktree(root, p)
     ]
     return sorted(found)
 
