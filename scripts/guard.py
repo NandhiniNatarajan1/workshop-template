@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import os
 import re
 import sys
 import tomllib
@@ -263,8 +264,26 @@ BASEDPYRIGHT_KEYS = {
 }
 
 
+def _in_task_worktree(root: Path, path: Path) -> bool:
+    """True for a path inside `.agent/<name>/` when that folder has its own .git entry.
+
+    That is a task worktree, checked by its own guard. Only that one place is skipped, so a .git
+    file dropped anywhere else hides nothing; git never tracks a .git path, so CI skips nothing.
+    """
+    parts = path.relative_to(root).parts
+    return (
+        len(parts) >= 2
+        and parts[0] == ".agent"
+        and os.path.lexists(root / ".agent" / parts[1] / ".git")
+    )
+
+
 def _files(root: Path, pattern: str) -> list[Path]:
-    found = [p for p in root.rglob(pattern) if p.relative_to(root).parts[0] not in TOP_LEVEL_SKIP]
+    found = [
+        p
+        for p in root.rglob(pattern)
+        if p.relative_to(root).parts[0] not in TOP_LEVEL_SKIP and not _in_task_worktree(root, p)
+    ]
     return sorted(found)
 
 

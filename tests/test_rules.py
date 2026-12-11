@@ -479,6 +479,62 @@ def test_only_a_literal_failure_exit_counts(tmp_path: Path, call: str) -> None:
     assert any("does not always raise" in p for p in guard.run(_with_module(tmp_path, code)))
 
 
+def _hide_swallower(folder: Path) -> None:
+    (folder / "node_modules").mkdir(parents=True)
+    (folder / "h.py").write_text(SWALLOWERS["handler that only passes"])
+
+
+@pytest.mark.parametrize("git_entry", ["file", "folder"])
+def test_a_nested_repository_or_worktree_is_left_to_its_own_guard(
+    tmp_path: Path, git_entry: str
+) -> None:
+    repo = _copy_repo(tmp_path)
+    before = guard.run(repo)
+    worktree = repo / ".agent" / "7-task"
+    _hide_swallower(worktree)
+    if git_entry == "file":
+        (worktree / ".git").write_text("gitdir: /elsewhere/.git/worktrees/7-task\n")
+    else:
+        (worktree / ".git").mkdir()
+    assert guard.run(repo) == before
+
+
+@pytest.mark.parametrize("where", ["src/hidden", "deep/.agent/7-task"])
+def test_a_git_entry_outside_agent_hides_nothing(tmp_path: Path, where: str) -> None:
+    repo = _copy_repo(tmp_path)
+    (repo / ".git").mkdir()
+    folder = repo / where
+    _hide_swallower(folder)
+    (folder / ".git").write_text("gitdir: /elsewhere\n")
+    problems = guard.run(repo)
+    assert any(f"{where}/h.py" in p and "does not always raise" in p for p in problems)
+
+
+def test_a_worktree_name_does_not_hide_the_same_name_elsewhere(tmp_path: Path) -> None:
+    repo = _copy_repo(tmp_path)
+    (repo / ".agent" / "hidden" / ".git").mkdir(parents=True)
+    _hide_swallower(repo / "src" / "hidden")
+    problems = guard.run(repo)
+    assert any("src/hidden/h.py" in p and "does not always raise" in p for p in problems)
+
+
+def test_a_git_entry_deeper_inside_agent_hides_nothing(tmp_path: Path) -> None:
+    repo = _copy_repo(tmp_path)
+    folder = repo / ".agent" / "7-task" / "sub"
+    _hide_swallower(folder)
+    (folder / ".git").mkdir()
+    problems = guard.run(repo)
+    assert any(".agent/7-task/sub/h.py" in p and "does not always raise" in p for p in problems)
+
+
+def test_code_under_agent_without_its_own_git_is_still_checked(tmp_path: Path) -> None:
+    repo = _copy_repo(tmp_path)
+    _hide_swallower(repo / ".agent" / "7-task")
+    problems = guard.run(repo)
+    assert any(".agent/7-task/h.py" in p and "does not always raise" in p for p in problems)
+    assert any("node_modules hides code" in p for p in problems)
+
+
 def test_code_hidden_in_a_node_modules_folder_is_still_checked(tmp_path: Path) -> None:
     repo = _copy_repo(tmp_path)
     hidden = repo / "src" / PACKAGE / "node_modules"
